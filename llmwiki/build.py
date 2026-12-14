@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import time
 import subprocess
 import sys
 from collections import defaultdict
@@ -2379,16 +2380,29 @@ def build_site(
             err = exc_info[1] if isinstance(exc_info, tuple) else exc_info
             rmtree_errors.append(f"{path}: {err}")
 
-        for child in out_dir.iterdir():
-            if child.is_dir():
-                # Python 3.12+ uses onexc; pre-3.12 uses onerror. Use
-                # onerror for back-compat with the 3.9 floor.
-                shutil.rmtree(child, onerror=_on_rmtree_error)
-            else:
-                try:
-                    child.unlink()
-                except OSError as e:
-                    rmtree_errors.append(f"{child}: {e}")
+        # On Windows a file that `llmwiki serve` (or a browser download,
+        # antivirus, a concurrent build) has open cannot be deleted
+        # (WinError 32). Those locks last milliseconds to a few seconds,
+        # so retry the reset a few times before declaring the site dir
+        # stuck — failing on the first attempt broke the scheduled
+        # sync/build whenever the local server was answering a request.
+        for attempt in range(8):
+            rmtree_errors.clear()
+            for child in out_dir.iterdir():
+                if child.is_dir():
+                    # Python 3.12+ uses onexc; pre-3.12 uses onerror. Use
+                    # onerror for back-compat with the 3.9 floor.
+                    shutil.rmtree(child, onerror=_on_rmtree_error)
+                else:
+                    try:
+                        child.unlink()
+                    except FileNotFoundError:
+                        pass  # removed meanwhile by a concurrent build
+                    except OSError as e:
+                        rmtree_errors.append(f"{child}: {e}")
+            if not rmtree_errors:
+                break
+            time.sleep(0.5 * (attempt + 1))  # ~18 s in total before giving up
         if rmtree_errors:
             raise OSError(
                 "could not reset site dir " + str(out_dir) + ":\n  "
