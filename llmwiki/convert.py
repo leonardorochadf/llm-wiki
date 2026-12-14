@@ -1590,12 +1590,19 @@ def convert_all(
                 out_name in names_written_this_run
                 or (not force and out_path.exists() and state.get(key) != mtime)
             )
+            # The disambiguated name carries _source_hash8(path), so a file
+            # already sitting there was written by THIS source in an earlier
+            # run (the session kept growing after it was converted). Letting
+            # the guard refuse it froze every continued session in
+            # quarantine forever; overwrite only that file, never a sibling's.
+            own_disambig_file = False
             if needs_disambig:
                 out_name = flat_output_name(
                     started, project_slug, slug,
                     disambiguator=_source_hash8(path),
                 )
                 out_path = out_dir / out_name
+                own_disambig_file = out_name not in names_written_this_run
                 # #404: rewrite the source_file: frontmatter line so it
                 # matches the disambiguated filename. Without this the
                 # rendered markdown still pointed at the canonical name,
@@ -1623,8 +1630,8 @@ def convert_all(
             else:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    _raw_write_guard(out_path, force=force, source=str(path),
-                                     adapter_name=cls.name)
+                    _raw_write_guard(out_path, force=force or own_disambig_file,
+                                     source=str(path), adapter_name=cls.name)
                 except FileExistsError as e:
                     errors += 1
                     _bump(cls.name, "errored")
